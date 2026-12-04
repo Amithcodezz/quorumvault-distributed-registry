@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.wal
+*.snap
+.env
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+.env.local
