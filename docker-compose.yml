@@ -1,0 +1,147 @@
+services:
+  node-a:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quorumvault-node-a
+    command: ["uvicorn", "app.node_server:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      NODE_ID: node-a
+      NODE_PORT: 8001
+      PEERS: node-b=http://node-b:8002,node-c=http://node-c:8003
+      DATA_DIR: /app/data
+      CLUSTER_INTERNAL_SECRET: ${CLUSTER_INTERNAL_SECRET:-qv-internal-raft-dev-secret}
+      ELECTION_TIMEOUT_MIN_MS: ${ELECTION_TIMEOUT_MIN_MS:-1400}
+      ELECTION_TIMEOUT_MAX_MS: ${ELECTION_TIMEOUT_MAX_MS:-2400}
+      RAFT_HEARTBEAT_INTERVAL_MS: ${RAFT_HEARTBEAT_INTERVAL_MS:-350}
+      SNAPSHOT_THRESHOLD: ${SNAPSHOT_THRESHOLD:-40}
+    volumes:
+      - node_a_data:/app/data
+    networks:
+      - raft_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/live')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  node-b:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quorumvault-node-b
+    command: ["uvicorn", "app.node_server:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      NODE_ID: node-b
+      NODE_PORT: 8002
+      PEERS: node-a=http://node-a:8001,node-c=http://node-c:8003
+      DATA_DIR: /app/data
+      CLUSTER_INTERNAL_SECRET: ${CLUSTER_INTERNAL_SECRET:-qv-internal-raft-dev-secret}
+      ELECTION_TIMEOUT_MIN_MS: ${ELECTION_TIMEOUT_MIN_MS:-1400}
+      ELECTION_TIMEOUT_MAX_MS: ${ELECTION_TIMEOUT_MAX_MS:-2400}
+      RAFT_HEARTBEAT_INTERVAL_MS: ${RAFT_HEARTBEAT_INTERVAL_MS:-350}
+      SNAPSHOT_THRESHOLD: ${SNAPSHOT_THRESHOLD:-40}
+    volumes:
+      - node_b_data:/app/data
+    networks:
+      - raft_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/live')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  node-c:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quorumvault-node-c
+    command: ["uvicorn", "app.node_server:app", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      NODE_ID: node-c
+      NODE_PORT: 8003
+      PEERS: node-a=http://node-a:8001,node-b=http://node-b:8002
+      DATA_DIR: /app/data
+      CLUSTER_INTERNAL_SECRET: ${CLUSTER_INTERNAL_SECRET:-qv-internal-raft-dev-secret}
+      ELECTION_TIMEOUT_MIN_MS: ${ELECTION_TIMEOUT_MIN_MS:-1400}
+      ELECTION_TIMEOUT_MAX_MS: ${ELECTION_TIMEOUT_MAX_MS:-2400}
+      RAFT_HEARTBEAT_INTERVAL_MS: ${RAFT_HEARTBEAT_INTERVAL_MS:-350}
+      SNAPSHOT_THRESHOLD: ${SNAPSHOT_THRESHOLD:-40}
+    volumes:
+      - node_c_data:/app/data
+    networks:
+      - raft_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health/live')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: quorumvault-gateway
+    depends_on:
+      node-a:
+        condition: service_healthy
+      node-b:
+        condition: service_healthy
+      node-c:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      CLUSTER_MODE: distributed
+      SUPERVISE_LOCAL_NODES: "false"
+      NODE_URLS: node-a=http://node-a:8001,node-b=http://node-b:8002,node-c=http://node-c:8003
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-qv-admin-dev-key}
+      OPERATOR_API_KEY: ${OPERATOR_API_KEY:-qv-operator-dev-key}
+      VIEWER_API_KEY: ${VIEWER_API_KEY:-qv-viewer-dev-key}
+      CLUSTER_INTERNAL_SECRET: ${CLUSTER_INTERNAL_SECRET:-qv-internal-raft-dev-secret}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+      DOCS_DIR: /app/docs
+    volumes:
+      - .:/app/docs:ro
+    ports:
+      - "8000:8000"
+    networks:
+      - raft_internal
+      - public_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+        VITE_WS_URL: ws://localhost:8000/ws
+    container_name: quorumvault-frontend
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+    networks:
+      - public_net
+
+networks:
+  raft_internal:
+    internal: true
+  public_net:
+
+volumes:
+  node_a_data:
+  node_b_data:
+  node_c_data:

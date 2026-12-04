@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 NodeIdLiteral = Literal["node-a", "node-b", "node-c"]
 NodeStatusLiteral = Literal["online", "offline"]
-NodeRoleLiteral = Literal["leader", "follower"]
+NodeRoleLiteral = Literal["leader", "follower", "candidate"]
 OperationLiteral = Literal["CREATE", "UPDATE", "DELETE"]
 
 
@@ -34,9 +34,13 @@ class NodeState(BaseModel):
     status: NodeStatusLiteral
     role: NodeRoleLiteral
     term: int
+    voted_for: Optional[str] = None
     last_heartbeat: Optional[str] = None
     replication_index: int
     commit_index: int
+    last_applied: int = 0
+    snapshot_index: int = 0
+    snapshot_term: int = 0
     has_quorum: bool
     is_stale_leader: bool = False
     reachable_nodes: List[str]
@@ -44,6 +48,14 @@ class NodeState(BaseModel):
     local_registry: Dict[str, LocalRegistryItem]
     uncommitted_count: int = 0
     lag: int = 0
+    election_count: int = 0
+    total_rpcs: int = 0
+    failed_rpcs: int = 0
+    avg_rpc_latency_ms: float = 0.0
+    network_delay_ms: int = 0
+    packet_loss_pct: float = 0.0
+    next_index: Dict[str, int] = Field(default_factory=dict)
+    match_index: Dict[str, int] = Field(default_factory=dict)
 
 
 class ClusterOverview(BaseModel):
@@ -96,6 +108,7 @@ class RegistryWriteRequest(BaseModel):
         ge=0,
         description="Optional term expected by the client (for testing stale leader term rejection).",
     )
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
     @field_validator("key")
     @classmethod
@@ -113,11 +126,13 @@ class RegistryUpdateRequest(BaseModel):
     expected_version: Optional[int] = Field(default=None, ge=1)
     target_node_id: Optional[NodeIdLiteral] = None
     expected_term: Optional[int] = Field(default=None, ge=0)
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
 
 class RegistryDeleteRequest(BaseModel):
     target_node_id: Optional[NodeIdLiteral] = None
     expected_term: Optional[int] = Field(default=None, ge=0)
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
 
 class WriteOperationResult(BaseModel):
@@ -132,8 +147,26 @@ class WriteOperationResult(BaseModel):
     leader_id: str
     acks: List[str]
     quorum_required: int
+    idempotent_replay: bool = False
     message: str
     entry: Optional[RegistryEntryResponse] = None
+
+
+class NetworkFaultRequest(BaseModel):
+    node_id: Optional[NodeIdLiteral] = None
+    delay_ms: Optional[int] = Field(default=None, ge=0, le=5000)
+    packet_loss_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    clear_all: bool = False
+
+
+class AiChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class AiChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    history: List[AiChatTurn] = Field(default_factory=list, max_length=20)
 
 
 class LogEntryResponse(BaseModel):

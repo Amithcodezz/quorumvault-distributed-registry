@@ -42,8 +42,10 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
   const [editingEntry, setEditingEntry] = useState<RegistryEntry | null>(null);
   const [targetNode, setTargetNode] = useState<NodeId | ''>('');
   const [expectedTerm, setExpectedTerm] = useState<string>('');
+  const [idempotencyKey, setIdempotencyKey] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [linearReadResult, setLinearReadResult] = useState<string | null>(null);
 
   // Inspect Drawer state (derived live from entries so WebSocket updates stay current)
   const [inspectKey, setInspectKey] = useState<string | null>(null);
@@ -74,6 +76,7 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
     setFormValue('');
     setTargetNode('');
     setExpectedTerm('');
+    setIdempotencyKey('');
     setModalError(null);
   };
 
@@ -84,6 +87,7 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
     setFormValue(entry.value);
     setTargetNode('');
     setExpectedTerm('');
+    setIdempotencyKey('');
     setModalError(null);
   };
 
@@ -94,6 +98,7 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
 
     const parsedTerm = expectedTerm.trim() !== '' ? Number(expectedTerm) : undefined;
     const chosenNode = targetNode !== '' ? targetNode : undefined;
+    const idem = idempotencyKey.trim() !== '' ? idempotencyKey.trim() : undefined;
 
     try {
       if (modalMode === 'create') {
@@ -102,6 +107,7 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
           value: formValue,
           target_node_id: chosenNode,
           expected_term: parsedTerm,
+          idempotency_key: idem,
         });
         onOperationComplete(res.message);
         setModalMode(null);
@@ -111,6 +117,7 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
           expected_version: editingEntry.version,
           target_node_id: chosenNode,
           expected_term: parsedTerm,
+          idempotency_key: idem,
         });
         onOperationComplete(res.message);
         setModalMode(null);
@@ -368,6 +375,27 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
                 <span className="text-slate-500">Committed By</span>
                 <span className="font-mono text-slate-200">{inspectEntry.updated_by_node}</span>
               </div>
+              <div className="pt-2 border-t border-slate-800 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const r = await api.getRegistryKey(inspectEntry.key, 'linearizable');
+                      setLinearReadResult(`Linearizable leader read OK: v${r.version} @ #${r.commit_index}`);
+                    } catch (err) {
+                      setLinearReadResult(
+                        `Read failed: ${err instanceof ApiError ? err.message : 'unavailable'}`
+                      );
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-medium cursor-pointer"
+                >
+                  Verify Linearizable Read
+                </button>
+                {linearReadResult && (
+                  <span className="text-[11px] font-mono text-slate-300">{linearReadResult}</span>
+                )}
+              </div>
             </div>
             <div className="p-3.5 rounded-lg bg-[#080d19] border border-slate-800">
               <div className="text-slate-400 font-medium mb-2.5">Per-Node Replication State</div>
@@ -485,6 +513,18 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[#0f172a] border border-slate-700 text-xs font-mono text-slate-200"
                     />
                   </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">
+                    Idempotency Key (optional, prevents duplicate writes on retry)
+                  </label>
+                  <input
+                    type="text"
+                    value={idempotencyKey}
+                    onChange={(e) => setIdempotencyKey(e.target.value)}
+                    placeholder="e.g. req-uuid-1234"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0f172a] border border-slate-700 text-xs font-mono text-slate-200"
+                  />
                 </div>
               </div>
 

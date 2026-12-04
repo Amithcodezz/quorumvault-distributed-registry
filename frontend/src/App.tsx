@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -6,6 +6,7 @@ import {
   Crown,
   Database,
   GitFork,
+  KeyRound,
   Layers,
   LayoutDashboard,
   Menu,
@@ -16,15 +17,16 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { api, ApiError } from './api';
+import { api, ApiError, getStoredApiKey, setStoredApiKey } from './api';
 import { ActivityTimeline } from './components/ActivityTimeline';
+import { AiAssistant } from './components/AiAssistant';
 import { ClusterTopology } from './components/ClusterTopology';
 import { FailureSimulatorView } from './components/FailureSimulatorView';
 import { RegistryView } from './components/RegistryView';
 import { ReplicationView } from './components/ReplicationView';
 import { ClusterHealthBadge, ReplicationHealthBadge } from './components/StatusBadges';
 import { useClusterSocket } from './hooks/useClusterSocket';
-import type { NodeId } from './types';
+import type { NodeId, ObservabilityMetrics } from './types';
 
 type NavSection =
   | 'overview'
@@ -65,18 +67,45 @@ export function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<NodeId | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ text: string; isError: boolean } | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState<string>(() => getStoredApiKey());
+  const [authRole, setAuthRole] = useState<string>('admin');
+  const [authMenuOpen, setAuthMenuOpen] = useState(false);
+  const [metrics, setMetrics] = useState<ObservabilityMetrics | null>(null);
+
+  useEffect(() => {
+    void api
+      .whoami()
+      .then((info) => setAuthRole(info.role))
+      .catch(() => {});
+  }, [apiKeyInput]);
+
+  useEffect(() => {
+    if (activeNav === 'replication') {
+      void api
+        .getMetrics()
+        .then(setMetrics)
+        .catch(() => {});
+    }
+  }, [activeNav, overview?.committed_index]);
 
   const showFeedback = (text: string, isError = false) => {
     setBanner({ text, isError });
   };
 
   const runClusterAction = async (label: string, fn: () => Promise<{ message: string }>) => {
+    if (busyAction !== null) return;
     setBusyAction(label);
     try {
       const res = await fn();
       showFeedback(res.message, false);
+      await refreshNow();
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : `${label} failed`;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+          ? err.message
+          : `${label} failed`;
       showFeedback(msg, true);
     } finally {
       setBusyAction(null);
@@ -97,6 +126,29 @@ export function App() {
 
   const handleTriggerElection = (candidate?: NodeId) =>
     runClusterAction('election', () => api.triggerElection(candidate));
+
+  const handleSnapshotNode = (id: NodeId) =>
+    runClusterAction(`snapshot-${id}`, async () => {
+      const r = await api.triggerSnapshot(id);
+      return {
+        message: r.created
+          ? `Created snapshot on ${id} at index #${r.snapshot_index} (Term ${r.snapshot_term}).`
+          : `No new entries to compact on ${id} (snapshot at #${r.snapshot_index}).`,
+      };
+    });
+
+  const applyRolePreset = async (key: string) => {
+    setStoredApiKey(key);
+    setApiKeyInput(key);
+    try {
+      const info = await api.whoami();
+      setAuthRole(info.role);
+      showFeedback(`Active API session role: ${info.role.toUpperCase()}`, false);
+    } catch {
+      setAuthRole('anonymous');
+    }
+    setAuthMenuOpen(false);
+  };
 
   const connectionBadge = () => {
     if (connectionState === 'connected') {
@@ -174,6 +226,69 @@ export function App() {
               </div>
             </>
           )}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setAuthMenuOpen((v) => !v)}
+              title="Switch RBAC API Key / Role"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-800 text-xs cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="text-slate-400 hidden sm:inline">Role:</span>
+              <span className="font-mono font-semibold uppercase text-slate-200">{authRole}</span>
+            </button>
+            {authMenuOpen && (
+              <div className="absolute right-0 mt-2 w-64 rounded-xl bg-[#0f172a] border border-slate-700 shadow-2xl p-3 z-50 space-y-2 text-xs">
+                <div className="font-semibold text-slate-200">RBAC Session Key</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void applyRolePreset('qv-admin-dev-key')}
+                    className="px-2 py-1.5 rounded bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-200 border border-indigo-500/30 cursor-pointer"
+                  >
+                    Admin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applyRolePreset('qv-operator-dev-key')}
+                    className="px-2 py-1.5 rounded bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 border border-sky-500/30 cursor-pointer"
+                  >
+                    Operator
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applyRolePreset('qv-viewer-dev-key')}
+                    className="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  >
+                    Viewer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applyRolePreset('')}
+                    className="px-2 py-1.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 cursor-pointer"
+                  >
+                    Anonymous
+                  </button>
+                </div>
+                <div className="pt-1 border-t border-slate-800 flex gap-1.5">
+                  <input
+                    type="password"
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    placeholder="Custom X-API-Key"
+                    className="flex-1 px-2 py-1 rounded bg-[#080d19] border border-slate-700 font-mono text-[11px] text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void applyRolePreset(apiKeyInput)}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  >
+                    Set
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           {connectionBadge()}
         </div>
       </header>
@@ -347,6 +462,7 @@ export function App() {
                     onIsolateNode={handleIsolateNode}
                     onHealPartitions={handleHealPartitions}
                     onElectNode={handleTriggerElection}
+                    onSnapshotNode={handleSnapshotNode}
                     busyAction={busyAction}
                   />
 
@@ -377,6 +493,7 @@ export function App() {
                   onIsolateNode={handleIsolateNode}
                   onHealPartitions={handleHealPartitions}
                   onElectNode={handleTriggerElection}
+                  onSnapshotNode={handleSnapshotNode}
                   busyAction={busyAction}
                 />
               )}
@@ -391,7 +508,13 @@ export function App() {
               )}
 
               {/* REPLICATION TAB */}
-              {activeNav === 'replication' && <ReplicationView replication={replication} />}
+              {activeNav === 'replication' && (
+                <ReplicationView
+                  replication={replication}
+                  nodes={overview.nodes}
+                  metrics={metrics}
+                />
+              )}
 
               {/* FAILURE SIMULATOR TAB */}
               {activeNav === 'simulator' && (
@@ -413,6 +536,7 @@ export function App() {
           )}
         </main>
       </div>
+      <AiAssistant overview={overview} authRole={authRole} />
     </div>
   );
 }

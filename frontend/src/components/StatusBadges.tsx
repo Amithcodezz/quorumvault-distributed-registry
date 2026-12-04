@@ -133,6 +133,13 @@ export const NodeRoleBadge: React.FC<{ node: NodeState }> = ({ node }) => {
       </span>
     );
   }
+  if (node.role === 'candidate') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/40">
+        Candidate (T{node.term})
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-800/90 text-slate-300 border border-slate-700">
       Follower

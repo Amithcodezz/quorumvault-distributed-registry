@@ -25,6 +25,7 @@ interface ClusterTopologyProps {
   onIsolateNode: (id: NodeId) => Promise<void>;
   onHealPartitions: () => Promise<void>;
   onElectNode: (id: NodeId) => Promise<void>;
+  onSnapshotNode?: (id: NodeId) => Promise<void>;
   busyAction: string | null;
 }
 
@@ -49,6 +50,7 @@ export const ClusterTopology: React.FC<ClusterTopologyProps> = ({
   onIsolateNode,
   onHealPartitions,
   onElectNode,
+  onSnapshotNode,
   busyAction,
 }) => {
   const [drawerTab, setDrawerTab] = useState<'state' | 'registry'>('state');
@@ -453,7 +455,7 @@ export const ClusterTopology: React.FC<ClusterTopologyProps> = ({
                 className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-medium transition cursor-pointer disabled:opacity-50"
               >
                 <Power className="w-3.5 h-3.5" />
-                Stop Node
+                {busyAction === `stop-${selectedNode.node_id}` ? 'Stopping...' : 'Stop Node'}
               </button>
             ) : (
               <button
@@ -461,8 +463,17 @@ export const ClusterTopology: React.FC<ClusterTopologyProps> = ({
                 disabled={busyAction !== null}
                 className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition cursor-pointer disabled:opacity-50"
               >
-                <Play className="w-3.5 h-3.5" />
-                Restart & Sync
+                {busyAction === `restart-${selectedNode.node_id}` ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    Restarting &amp; Syncing...
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5" />
+                    Restart &amp; Sync
+                  </>
+                )}
               </button>
             )}
             {(() => {
@@ -488,6 +499,16 @@ export const ClusterTopology: React.FC<ClusterTopologyProps> = ({
               <Crown className="w-3.5 h-3.5" />
               Nominate {selectedNode.label} in Election
             </button>
+            {onSnapshotNode && (
+              <button
+                onClick={() => onSnapshotNode(selectedNode.node_id)}
+                disabled={busyAction !== null || selectedNode.status === 'offline'}
+                className="col-span-2 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-medium transition cursor-pointer disabled:opacity-40"
+              >
+                <Database className="w-3.5 h-3.5 text-indigo-400" />
+                Compact Log &amp; Create Snapshot
+              </button>
+            )}
           </div>
 
           {/* Inspector Sub-tabs */}
@@ -550,7 +571,47 @@ export const ClusterTopology: React.FC<ClusterTopologyProps> = ({
                     {selectedNode.reachable_nodes.length}/3 ({selectedNode.has_quorum ? 'YES' : 'NO'})
                   </div>
                 </div>
+                <div className="p-3 rounded-lg bg-[#080d19] border border-slate-800/80">
+                  <div className="text-slate-500">Voted For / Applied</div>
+                  <div className="text-xs font-mono font-semibold text-slate-200 mt-1">
+                    {selectedNode.voted_for ?? 'None'} · #{selectedNode.last_applied}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[#080d19] border border-slate-800/80">
+                  <div className="text-slate-500">Snapshot Anchor</div>
+                  <div className="text-xs font-mono font-semibold text-slate-200 mt-1">
+                    #{selectedNode.snapshot_index} (T{selectedNode.snapshot_term})
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[#080d19] border border-slate-800/80">
+                  <div className="text-slate-500">RPCs (Failed / Total)</div>
+                  <div className="text-xs font-mono font-semibold text-slate-200 mt-1">
+                    {selectedNode.failed_rpcs} / {selectedNode.total_rpcs}
+                  </div>
+                </div>
+                <div className="p-3 rounded-lg bg-[#080d19] border border-slate-800/80">
+                  <div className="text-slate-500">Elections / Latency</div>
+                  <div className="text-xs font-mono font-semibold text-slate-200 mt-1">
+                    {selectedNode.election_count} · {selectedNode.avg_rpc_latency_ms}ms
+                  </div>
+                </div>
               </div>
+
+              {selectedNode.role === 'leader' && Object.keys(selectedNode.next_index).length > 0 && (
+                <div className="p-3 rounded-lg bg-[#080d19] border border-slate-800/80">
+                  <div className="text-slate-400 font-medium mb-1.5">Leader Replication Pointers</div>
+                  <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                    {Object.keys(selectedNode.next_index).map((peer) => (
+                      <div key={peer} className="flex justify-between px-2 py-1 rounded bg-slate-900/60">
+                        <span className="text-slate-400">{NODE_NAMES[peer] ?? peer}</span>
+                        <span className="text-slate-200">
+                          next #{selectedNode.next_index[peer]} · match #{selectedNode.match_index[peer] ?? 0}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="p-3 rounded-lg bg-[#080d19] border border-slate-800/80">
                 <div className="text-slate-400 font-medium mb-2">Peer Link Connectivity</div>

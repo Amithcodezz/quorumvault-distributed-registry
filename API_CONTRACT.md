@@ -16,10 +16,21 @@ HTTP Status Codes used:
 - `200 OK` — Successful read, update, delete, election, node action, or partition action
 - `201 Created` — Successful registry key creation committed across quorum
 - `400 Bad Request` — Invalid link pair or malformed partition parameters
+- `401 Unauthorized` — Missing/invalid `X-API-Key` or `Bearer` token, or expired/missing Raft HMAC header
+- `403 Forbidden` — Insufficient RBAC role (`viewer` / `operator` / `admin`) or invalid Raft HMAC signature
 - `404 Not Found` — Unknown node ID or non-existent registry key
 - `409 Conflict` — Consensus/validation rejection (stale leader, stale term, follower write attempt, duplicate key, version mismatch, already stopped/online node, invalid election candidate)
 - `422 Unprocessable Entity` — Pydantic request schema validation error
+- `429 Too Many Requests` — Rate limit exceeded (`Retry-After` header included)
+- `501 Not Implemented` — Process stop/restart requested on externally orchestrated Docker nodes
 - `503 Service Unavailable` — Quorum unavailable (fewer than 2 reachable online nodes) or target node offline
+
+## Authentication & RBAC Headers
+- Client mutations require `X-API-Key: <token>` or `Authorization: Bearer <token>` when `AUTH_ENABLED=true`:
+  - `viewer`: read endpoints (`GET`)
+  - `operator`: Registry CRUD (`POST`/`PUT`/`DELETE /api/registry`) + elections
+  - `admin`: Node stop/restart, partitions, healing, fault injection, snapshots
+- Inter-node Raft RPCs (`/internal/raft/*` and `/node/client/*`) require `X-Raft-Node`, `X-Raft-Timestamp`, and `X-Raft-Signature` (HMAC-SHA256).
 
 ---
 
@@ -222,11 +233,53 @@ Lists committed registry entries. Supports optional query params:
 }
 ```
 
+### `GET /api/health/live`
+Liveness probe (`{"status": "alive", "mode": "distributed"}`).
+
+### `GET /api/health/ready`
+Readiness probe (`{"status": "ready" | "degraded", "has_quorum": true, "healthy_nodes": 3, "current_leader": "node-a"}`).
+
+### `GET /api/metrics`
+Returns gateway request latency/error counts and per-node Raft metrics (`term`, `role`, `commit_index`, `last_applied`, `snapshot_index`, `election_count`, `total_rpcs`, `failed_rpcs`, `avg_rpc_latency_ms`).
+
+### `GET /api/ai/status`
+Returns Gemini AI Operations Assistant readiness (`configured`, `model`, `embedding_model`, `indexed_docs`, `indexed_chunks`, `rate_limit_rpm`). Never exposes `GEMINI_API_KEY`.
+
+### `POST /api/ai/chat` *(Viewer+)*
+Streams real-time Server-Sent Events (`text/event-stream`) from Gemini (`gemini-2.5-flash`) using read-only live cluster tools and RAG documentation retrieval (`README.md`, `ARCHITECTURE.md`, `CONSENSUS.md`, `SECURITY.md`, `DEPLOYMENT.md`, `FAILURE_SCENARIOS.md`, `API_CONTRACT.md`).
+
+**Request Body:**
+```json
+{
+  "message": "Why is node-b currently the leader?",
+  "history": [{ "role": "user", "content": "..." }, { "role": "assistant", "content": "..." }]
+}
+```
+
+**SSE Event Frames:**
+- `data: {"type": "tool_call", "tool": "get_cluster_overview", "args": {}}`
+- `data: {"type": "citations", "sources": [{"chunk_id": "...", "source": "CONSENSUS.md", "section": "...", "score": 0.91}]}`
+- `data: {"type": "delta", "text": "..."}`
+- `data: {"type": "done", "tools_used": [...], "citations": [...]}`
+- `data: {"type": "error", "detail": "..."}`
+
+**Errors:** `401` (unauthenticated), `429` (AI rate limit exceeded), `503` (`GEMINI_API_KEY` not configured on backend).
+
+### `GET /api/security/whoami`
+Returns resolved RBAC role (`admin | operator | viewer | anonymous`) and auth enforcement flags without revealing keys.
+
+### `POST /api/nodes/{node_id}/snapshot` *(Admin)*
+Triggers immediate Raft log compaction & atomic snapshot creation on `node_id`.
+
+### `POST /api/cluster/faults` *(Admin)*
+Injects real inter-node RPC delay (`delay_ms`) and packet loss (`packet_loss_pct`) across target `node_id` (or all nodes), or clears faults with `clear_all: true`.
+
 ### `GET /api/registry/{key}`
 Returns a single committed `RegistryEntryResponse` or `404` if absent.
+**Query Params:** `consistency=linearizable|local` (default `linearizable`), `node_id` (optional target for `local` read).
 
-### `POST /api/registry`
-Creates a new key via the leader and replicates across quorum (`>= 2` ACKs).
+### `POST /api/registry` *(Operator)*
+Creates a new key via the leader and replicates across quorum (`>= 2` ACKs). Supports optional `idempotency_key`, `target_node_id`, and `expected_term`.
 
 **Request Body:**
 ```json
@@ -321,14 +374,29 @@ Connect to `ws://<host>/ws`.
 ### Backend (`backend/.env`)
 | Variable | Default | Description |
 | --- | --- | --- |
-| `APP_NAME` | `QuorumVault Registry Simulator` | API title |
-| `APP_ENV` | `development` | Environment label |
-| `HOST` | `0.0.0.0` | Uvicorn bind host |
-| `PORT` | `8000` | Uvicorn bind port |
-| `DB_PATH` | `./data/registry.db` | SQLite persistence file path |
+| `APP_NAME` | `QuorumVault Distributed Configuration Registry` | API title |
+| `APP_ENV` | `development` | Environment label (`production` enforces non-default secrets) |
+| `CLUSTER_MODE` | `distributed` | `distributed` (3 independent Raft HTTP nodes) or `embedded` |
+| `SUPERVISE_LOCAL_NODES` | `true` | Auto-spawn local node subprocesses (`false` for Docker Compose) |
+| `NODE_URLS` | `node-a=http://127.0.0.1:8001,...` | Comma-separated node base URLs |
+| `DATA_DIR` | `./data` | Root directory for per-node `raft.wal`, snapshots, and `node_state.db` |
+| `ELECTION_TIMEOUT_MIN_MS` | `1400` | Minimum randomized Raft election timeout |
+| `ELECTION_TIMEOUT_MAX_MS` | `2400` | Maximum randomized Raft election timeout |
+| `RAFT_HEARTBEAT_INTERVAL_MS` | `350` | Leader AppendEntries heartbeat cadence |
+| `SNAPSHOT_THRESHOLD` | `40` | Log entries threshold triggering automatic compaction |
+| `AUTH_ENABLED` | `true` | Enable RBAC API key enforcement |
+| `ADMIN_API_KEY` | `qv-admin-dev-key` | Admin role key (override in production) |
+| `OPERATOR_API_KEY` | `qv-operator-dev-key` | Operator role key (override in production) |
+| `VIEWER_API_KEY` | `qv-viewer-dev-key` | Viewer role key (override in production) |
+| `CLUSTER_INTERNAL_SECRET` | `qv-internal-raft-dev-secret` | HMAC-SHA256 secret signing inter-node Raft RPCs |
+| `RATE_LIMIT_RPM` | `600` | Sliding-window requests per minute limit per IP |
+| `GEMINI_API_KEY` | `""` | Google Gemini API key (backend-only; enables AI Operations Assistant) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model used for streaming chat & tool calling |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model used for documentation RAG |
+| `AI_TIMEOUT_SECONDS` | `45.0` | Timeout per AI chat request |
+| `AI_RATE_LIMIT_RPM` | `30` | Sliding-window RPM limit for `/api/ai/chat` |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed origins |
-| `HEARTBEAT_INTERVAL_SECONDS` | `2.0` | Heartbeat broadcast cadence |
-| `SEED_DEMO_DATA` | `true` | Seeds 5 sample config keys on fresh DB |
+| `SEED_DEMO_DATA` | `true` | Seeds 5 sample config keys on fresh cluster |
 
 ### Frontend (`frontend/.env`)
 | Variable | Default | Description |

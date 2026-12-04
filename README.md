@@ -1,6 +1,6 @@
 # QuorumVault — Fault-Tolerant Distributed Configuration & Registry Service
 
-A full-stack distributed key-value configuration registry simulator built with **Python + FastAPI + WebSockets + SQLite** and **React + TypeScript + Vite + Tailwind CSS + Recharts**. Every metric, topology link, term, commit index, and audit event on the dashboard originates directly from authoritative backend cluster state.
+A distributed, Raft-consensus configuration and service-discovery registry composed of **three independent Raft node processes** (`node-a`, `node-b`, `node-c`) communicating over authenticated HTTP/JSON RPCs, backed by per-node durable Write-Ahead Logs (`raft.wal`), atomic snapshots, SQLite WAL state machines, a FastAPI control-plane gateway, live WebSockets, and a React + TypeScript operational console.
 
 ---
 
@@ -9,19 +9,19 @@ A full-stack distributed key-value configuration registry simulator built with *
 Modern cloud platforms, telecom core networks, and banking microservices rely on a central configuration and service-discovery registry to track active servers, feature flags, and routing rules. Every dependent service requires consistent, up-to-date state even when individual server nodes crash or network links fail.
 
 ### Why This Problem Matters
-During hardware crashes or network partitions, naive clusters either become completely unavailable—taking down dependent services—or allow split-brain conditions where disconnected nodes accept conflicting updates and corrupt critical routing tables. Engineers also need real-time visibility into leadership transitions, quorum decisions, uncommitted entries, and recovery synchronization when nodes rejoin.
+During hardware crashes or network partitions, naive clusters either become completely unavailable—taking down dependent services—or allow split-brain conditions where disconnected nodes accept conflicting updates and corrupt critical routing tables. Engineers also need live visibility into leadership transitions, quorum decisions, uncommitted entries, and recovery synchronization when nodes rejoin.
 
 ---
 
 ## Key Features
 
-- **3-Node Cluster Engine (`node-a`, `node-b`, `node-c`)**: Independent online/offline status, leader/follower role, term/epoch, heartbeat timestamp, replication index, commit index, link connectivity matrix, local write log, and per-node local KV store.
-- **Deterministic Leader Election**: Majority quorum (`2 of 3` nodes) required to elect a leader and commit writes. Outdated candidates lagging behind peers cannot win elections, and recovered nodes rejoin strictly as followers.
-- **Quorum-Based Replication & Rollback**: Writes enter via a valid active leader, append as `uncommitted`, replicate to connected followers, and commit only when `>= 2` ACKs are received. Uncommitted entries are isolated from registry reads and rolled back upon reconciliation.
-- **Split-Brain & Stale Leader Rejection**: Isolating the active leader triggers a new election (`Term + 1`) in the surviving majority partition while rejecting any writes routed to the isolated stale leader (`409` / `503`).
-- **Crash & Network Partition Simulation**: Stop/restart nodes, isolate individual nodes, or sever custom link pairs (`A ↔ B`, `A ↔ C`, `B ↔ C`), then heal partitions to trigger automatic reconciliation and follower synchronization.
-- **SQLite Persistence**: Cluster metadata, per-node logs, per-node KV stores, link matrix, and event history persist across backend restarts.
-- **Live SRE Control Plane**: WebSocket state streaming, interactive SVG topology with Node Inspector, searchable/filterable Registry CRUD with optimistic version checks, Recharts replication index/lag chart, Failure Simulation console, and Event History timeline.
+- **3 Independent Raft Node Processes**: Each node (`node-a:8001`, `node-b:8002`, `node-c:8003`) runs in its own process with independent persistent storage (`raft.wal`, `snapshot.json`, `node_state.db`) and communicates over real HTTP RPCs (`RequestVote`, `AppendEntries`, `InstallSnapshot`).
+- **Genuine Raft Consensus**: Persistent `currentTerm` and `votedFor`, randomized election timeouts, leader heartbeats, §5.4.1 log up-to-date restriction, §5.3 log matching & uncommitted suffix truncation, §5.4.2 current-term majority commitment (`2/3`), log compaction + `InstallSnapshot`, and linearizable reads (`ReadIndex`).
+- **Durable Storage & Corruption Detection**: Fsynced SHA-256 checksummed Write-Ahead Log, atomic temp-write + rename snapshots, SQLite `WAL` + `SYNCHRONOUS=FULL`, and startup integrity verification (`StorageCorruptionError`).
+- **Replicated Key-Value Registry**: `CREATE`, `READ` (`linearizable` or `local`), `UPDATE` (optimistic `expected_version`), `DELETE`, search, `expected_term` validation, and `idempotency_key` deduplication.
+- **Real Failure & Chaos Injection**: OS process termination/restart, network-layer link severing, RPC delay (`ms`), and packet loss (`%`).
+- **Gemini AI Operations Assistant**: Streaming SSE copilot built on the `google-genai` SDK (`gemini-2.5-flash` + `gemini-embedding-001`) with RAG retrieval across all 7 markdown docs, source citations, and read-only live cluster function calling (never exposing secrets or raw config values).
+- **Production-Oriented Security & Observability**: RBAC API keys (`admin`, `operator`, `viewer`), HMAC-SHA256 signed inter-node RPCs, sliding-window rate limiting (`429`), structured JSON logging with secret redaction, `/api/health/live`, `/api/health/ready`, and `/api/metrics`.
 
 ---
 
@@ -29,119 +29,53 @@ During hardware crashes or network partitions, naive clusters either become comp
 
 ```mermaid
 flowchart LR
-    Client["React + TypeScript UI<br/>(Dashboard, Topology, Registry, Chaos)"]
-    API["FastAPI REST API<br/>(/api/cluster, /api/nodes, /api/registry, /api/events)"]
-    WS["WebSocketHub<br/>(/ws snapshot, state_update, heartbeat)"]
-    CM["ClusterManager (RLock)<br/>Election · Replication · Partitions · Sync"]
-    DB[("SQLite WAL<br/>cluster_meta, nodes, links,<br/>log_entries, node_logs, node_registry, events")]
+    UI["React + Vite Console<br/>(Topology, Registry, Replication, Chaos)"]
+    GW["FastAPI Control-Plane Gateway (:8000)<br/>RBAC · Rate Limiter · Metrics · WebSocketHub"]
 
-    subgraph Cluster["3-Node Simulated Cluster (Quorum = 2)"]
-        NA["Node A<br/>(Leader / Follower)<br/>Local Log + Local KV"]
-        NB["Node B<br/>(Follower / Leader)<br/>Local Log + Local KV"]
-        NC["Node C<br/>(Follower / Leader)<br/>Local Log + Local KV"]
-        NA <-->|"Link A-B"| NB
-        NA <-->|"Link A-C"| NC
-        NB <-->|"Link B-C"| NC
+    subgraph RaftNet["HMAC-Signed Inter-Node Raft RPC Network"]
+        NA["Node A (:8001)<br/>raft.wal + snapshot + SQLite"]
+        NB["Node B (:8002)<br/>raft.wal + snapshot + SQLite"]
+        NC["Node C (:8003)<br/>raft.wal + snapshot + SQLite"]
+        NA <-->|"RequestVote / AppendEntries / InstallSnapshot"| NB
+        NA <-->|"RequestVote / AppendEntries / InstallSnapshot"| NC
+        NB <-->|"RequestVote / AppendEntries / InstallSnapshot"| NC
     end
 
-    Client -->|"REST Requests"| API
-    WS -->|"Live JSON Push"| Client
-    API --> CM
-    CM -->|"Broadcast on Mutation"| WS
-    CM <-->|"Transactional Persistence"| DB
-    CM --- Cluster
+    UI -->|"REST + X-API-Key"| GW
+    GW -->|"WS /ws"| UI
+    GW -->|"Signed HTTP"| NA
+    GW -->|"Signed HTTP"| NB
+    GW -->|"Signed HTTP"| NC
 ```
 
-### Distributed Cluster Model
-All three nodes (`node-a`, `node-b`, `node-c`) maintain isolated `local_log` and `local_registry` state inside `ClusterManager` (`backend/app/cluster.py`). Communication between any two nodes `(u, v)` is strictly gated by both nodes being `online` and their undirected link in `network_links` being `connected`.
+### Raft Election & Write Flowcharts
 
-### Leader Election & Quorum
-- **Quorum Size**: Fixed majority `QUORUM_SIZE = 2` for 3 nodes.
-- **Election Eligibility**: A candidate must be `online`, reach at least 2 online connected nodes (itself + >= 1 peer), and have a `commit_index` at least as high as every reachable peer.
-- **Split-Brain & Stale Leader Guard**: `_get_active_quorum_leader()` validates that a leader is online, holds quorum, matches `current_term`, and is not behind any reachable peer's `commit_index`. Writes sent to a follower, offline node, wrong `expected_term`, or isolated stale leader are rejected with `409 Conflict` or `503 Service Unavailable`.
-- **Recovery Rule**: Stopped nodes always restart as `follower` and synchronize missing committed entries before participating normally.
-
-### Write & Commit Workflow
+See [CONSENSUS.md](./CONSENSUS.md) for the complete Raft leader election flowchart, log replication diagram, and partition recovery sequence diagram.
 
 ```mermaid
 flowchart TD
-    Req["Write Request (CREATE / UPDATE / DELETE)"] --> Target{"Target Node Online & Leader?"}
-    Target -- No --> RejRole["Reject 409 / 503 + Log write_rejected"]
-    Target -- Yes --> TermCheck{"Term Matches & Not Stale Leader?"}
-    TermCheck -- No --> RejStale["Reject 409 + Log write_rejected"]
-    TermCheck -- Yes --> Append["Append UNCOMMITTED entry to Leader Log"]
-    Append --> Replicate["Replicate AppendEntries to Reachable Online Followers"]
-    Replicate --> PeerTerm{"Peer Has Higher Term?"}
-    PeerTerm -- Yes --> StepDown["Leader Steps Down, Roll Back, Reject 409"]
-    PeerTerm -- No --> Quorum{"ACKs >= 2 (Majority Quorum)?"}
-    Quorum -- No --> Uncommitted["Keep UNCOMMITTED (Not Applied to KV), Reject 503"]
-    Quorum -- Yes --> Commit["Mark COMMITTED, Advance commit_index, Apply to Local KV Stores"]
-    Commit --> Persist["Persist to SQLite + Broadcast WebSocket state_update"]
+    Req["Write Request + optional idempotency_key & expected_term"] --> LeaderCheck{"Is Node Raft Leader & Term Valid?"}
+    LeaderCheck -- No --> Rej409["Reject 409 Conflict (leader_hint)"]
+    LeaderCheck -- Yes --> Append["Append to Leader Log & fsync raft.wal"]
+    Append --> RPC["Replicate via AppendEntries / InstallSnapshot RPCs"]
+    RPC --> Quorum{"Majority (2/3) Match in Current Term?"}
+    Quorum -- No --> Err503["Remain Uncommitted -> Reject 503"]
+    Quorum -- Yes --> Commit["Advance commitIndex, Apply to KV, Compact Snapshot if >= Threshold"]
 ```
-
-### Failure Recovery & Partition Healing
-- **Follower Crash**: Surviving leader + follower (`2/3`) continue committing writes. Lagging node shows `lag > 0` and `degraded` replication health. On restart, `_sync_follower_with_leader()` replays missed committed entries in index order.
-- **Leader Crash**: Surviving connected followers detect leader loss and elect a new leader in `Term + 1`.
-- **Network Partition & Healing**: Isolating a node severs its mesh links; if quorum remains elsewhere, a new leader is elected. On `POST /api/cluster/heal`, any stale lower-term/lower-commit leader is demoted to `follower`, uncommitted minority entries are marked `rolled_back`, and all followers sync to the authoritative committed log.
-
-### SQLite Persistence
-`ClusterStorage` (`backend/app/storage.py`) persists 7 tables using SQLite WAL mode: `cluster_meta`, `nodes`, `network_links`, `log_entries`, `node_logs`, `node_registry`, and `events`. Lightweight periodic heartbeats update only `nodes` via `update_heartbeats()`, while state mutations persist transactionally.
-
-### WebSocket Architecture
-`WebSocketHub` (`backend/app/main.py`) pushes an initial `snapshot` on connect, `state_update` immediately after every cluster mutation, and periodic `heartbeat` updates when clients are connected. `useClusterSocket` (`frontend/src/hooks/useClusterSocket.ts`) handles automatic exponential-backoff reconnection and keepalive pings.
 
 ---
 
-## Technology Stack
+## Documentation Index
 
-- **Backend**: Python 3.12, FastAPI, Pydantic v2, Uvicorn, WebSockets, SQLite (`WAL`), Pytest, HTTPX
-- **Frontend**: React 18, TypeScript, Vite 6, Tailwind CSS v4, Lucide React, Recharts
-
----
-
-## Project Structure
-
-```text
-.
-├── API_CONTRACT.md                  # Complete REST & WebSocket contract
-├── README.md
-├── backend/
-│   ├── .env.example
-│   ├── Dockerfile
-│   ├── pytest.ini
-│   ├── requirements.txt
-│   ├── app/
-│   │   ├── __init__.py
-│   │   ├── cluster.py               # ClusterManager: election, replication, partitions, sync
-│   │   ├── config.py                # Pydantic Settings
-│   │   ├── main.py                  # FastAPI routes, lifespan heartbeats, WebSocketHub
-│   │   ├── models.py                # Request/response schemas
-│   │   └── storage.py               # SQLite WAL persistence layer
-│   └── tests/
-│       └── test_cluster.py          # 13 automated distributed-systems tests
-└── frontend/
-    ├── .env.example
-    ├── index.html
-    ├── package.json
-    ├── tsconfig.json
-    ├── vercel.json
-    ├── vite.config.ts
-    └── src/
-        ├── App.tsx                  # Shell, navigation, overview metrics, action feedback
-        ├── api.ts                   # Typed REST client & WS URL builder
-        ├── index.css
-        ├── main.tsx
-        ├── types.ts
-        ├── hooks/
-        │   └── useClusterSocket.ts  # Live WS stream + reconnect + REST fallback
-        └── components/
-            ├── ActivityTimeline.tsx
-            ├── ClusterTopology.tsx
-            ├── FailureSimulatorView.tsx
-            ├── RegistryView.tsx
-            ├── ReplicationView.tsx
-            └── StatusBadges.tsx
-```
+| Document | Contents |
+| --- | --- |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | Multi-process topology, storage layout, gateway supervision |
+| [CONSENSUS.md](./CONSENSUS.md) | Raft election, log matching, snapshots, linearizable reads, scope boundaries |
+| [SECURITY.md](./SECURITY.md) | RBAC roles, HMAC-SHA256 RPC signing, rate limiting, TLS readiness, limitations |
+| [DEPLOYMENT.md](./DEPLOYMENT.md) | Docker Compose orchestration, split Vercel + persistent backend hosting, runbook |
+| [TESTING.md](./TESTING.md) | Unit, Raft, storage, security, and 3-process integration test coverage |
+| [FAILURE_SCENARIOS.md](./FAILURE_SCENARIOS.md) | Reproducible leader crash, partition, snapshot, and chaos drills |
+| [API_CONTRACT.md](./API_CONTRACT.md) | Full REST, RBAC, WebSocket, and environment variable reference |
 
 ---
 
@@ -149,116 +83,72 @@ flowchart TD
 
 | Problem Requirement | Implemented Feature | How to Verify |
 | --- | --- | --- |
-| Replicated KV Registry | Leader-coordinated CRUD across 3 node stores | **Registry** tab -> Create/Edit/Delete a key; inspect per-node sync badges or open **Cluster Topology** -> click each node -> **Local Store** |
-| Leader Election & Term Tracking | Deterministic quorum election with term increment | **Failure Simulation** -> **Stop Node A** (current leader); observe header & **Event History** elect Node B/C at Term 2 |
-| Quorum Write Decisions | Majority quorum (`2/3`) enforced before commit | **Failure Simulation** -> Stop 2 nodes (or sever all links); attempt write in **Registry** -> rejected with `503` quorum error |
-| Split-Brain & Stale Leader Guard | Stale term / isolated leader write rejection | **Failure Simulation** -> **Isolate Node A** -> use **Split-Brain & Stale Leader Probe** targeting `Node A` -> rejected `409` and logged |
-| Crash Recovery & Reconciliation | Follower restart & partition heal sync | **Failure Simulation** -> **Restart** stopped node or **Heal All Partitions**; verify `lag = 0` in **Replication** and `sync_completed` in **Event History** |
-| Uncommitted vs Committed Isolation | Uncommitted writes blocked from KV reads & rolled back | Attempt write without quorum -> **Replication** shows `Pending Uncommitted = 1` while **Registry** does not expose the key |
+| 3 Independent Processes & Storage | Separate `node_server` OS processes (`:8001..:8003`) & `data/node-*` dirs | Check `backend/data/node-a`, `node-b`, `node-c` or run `backend/tests/test_multiprocess.py` |
+| Leader Election & Majority Quorum | Randomized Raft timeouts + `RequestVote` §5.4.1 log check | **Failure Simulation** -> **Stop** current leader -> watch surviving pair elect new leader |
+| Replicated KV Registry & Idempotency | Leader-committed CRUD + `expected_version` + `idempotency_key` | **Registry** -> Create/Update/Delete keys + test **Verify Linearizable Read** |
+| Split-Brain & Stale Leader Rejection | Network-layer link drops + higher-term step-down | **Failure Simulation** -> **Isolate Node A** -> probe direct write to `Node A` -> `409`/`503` rejected |
+| Durable Crash Recovery & Snapshots | `raft.wal` fsync + SHA-256 integrity + `InstallSnapshot` | **Cluster Topology** -> click node -> **Compact Log & Create Snapshot**; restart stopped node |
+| Security & Observability | RBAC (`Admin`/`Operator`/`Viewer`), HMAC RPCs, `/api/metrics` | Switch **Role** in top bar to `Viewer` -> attempt write -> `403 Forbidden` |
 
 ---
 
-## Installation & Run Instructions
+## Quick Start
 
-### Backend Setup
+### Option A: Local Development (Auto-Supervised 3-Process Cluster)
 
 ```powershell
+# Terminal 1 — Gateway (:8000) + Node A (:8001), Node B (:8002), Node C (:8003)
 cd backend
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-```
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-Swagger UI: `http://127.0.0.1:8000/docs`
-
-### Frontend Setup
-
-```powershell
+# Terminal 2 — Frontend (:5173)
 cd frontend
 npm install
 copy .env.example .env
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173` in your browser (Vite proxies `/api` and `/ws` to `http://127.0.0.1:8000`).
+### Option B: Docker Compose (5 Isolated Containers)
+
+```bash
+docker compose up --build -d
+```
+
+Open `http://127.0.0.1:5173`. Default development RBAC session in the UI uses `qv-admin-dev-key` (switchable via the **Role** selector in the header).
+
+### Optional: Enable Gemini AI Operations Assistant
+Add your Gemini API key in `backend/.env` (backend-only — never placed in `frontend/.env`):
+```env
+GEMINI_API_KEY=your-gemini-api-key-here
+GEMINI_MODEL=gemini-2.5-flash
+GEMINI_EMBEDDING_MODEL=gemini-embedding-001
+```
+Then click **AI Ops Assistant** in the bottom-right corner of the dashboard to stream grounded answers using live read-only cluster tools and RAG citations.
 
 ---
 
-## Environment Variables
+## Testing Commands & Actual Results
 
-### Backend (`backend/.env`)
-- `APP_NAME` (default `QuorumVault Registry Simulator`)
-- `APP_ENV` (default `development`)
-- `HOST` (default `0.0.0.0`)
-- `PORT` (default `8000`)
-- `DB_PATH` (default `./data/registry.db`)
-- `CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`)
-- `HEARTBEAT_INTERVAL_SECONDS` (default `2.0`)
-- `SEED_DEMO_DATA` (default `true` — seeds 5 demonstration keys on an empty database through the real write path)
-
-### Frontend (`frontend/.env`)
-- `VITE_API_BASE_URL` (default empty for Vite dev proxy; set to backend URL in production)
-- `VITE_WS_URL` (optional explicit `wss://...` endpoint; otherwise derived from `VITE_API_BASE_URL` or window host)
-
----
-
-## API Endpoint Documentation
-
-See [API_CONTRACT.md](./API_CONTRACT.md) for full request/response schemas, HTTP error codes, and WebSocket message formats. Summary:
-
-- `GET /api/health` — Service & cluster quorum health
-- `GET /api/cluster/overview` — Full cluster status, links, and node telemetry
-- `GET /api/nodes`, `GET /api/nodes/{node_id}` — Node states and local KV stores
-- `POST /api/nodes/{node_id}/stop`, `POST /api/nodes/{node_id}/restart` — Crash & recovery simulation
-- `POST /api/cluster/election` — Trigger automatic or nominated election
-- `POST /api/cluster/partition`, `POST /api/cluster/heal` — Isolate nodes/links and heal mesh
-- `GET /api/registry`, `GET /api/registry/{key}`, `POST /api/registry`, `PUT /api/registry/{key}`, `DELETE /api/registry/{key}` — Replicated KV CRUD
-- `GET /api/replication` — Per-node replication index, lag, and log entries
-- `GET /api/events` — Reverse-chronological audit events
-- `WS /ws` — Live cluster snapshot, mutation broadcasts, and heartbeats
-
----
-
-## Testing & Build Verification
-
-### Backend Automated Tests
 ```powershell
+# Backend unit, Raft protocol, storage integrity, security & multi-process tests
 cd backend
 .\.venv\Scripts\python.exe -m pytest -v
-```
-Latest verified result: **13 passed, 0 failed** (`test_cluster_initialization_and_single_leader`, `test_registry_crud_and_replication`, `test_leader_failure_triggers_election_and_recovery_stays_follower`, `test_follower_failure_allows_quorum_writes_and_syncs_on_recovery`, `test_leader_without_quorum_rejects_writes_and_keeps_uncommitted_out_of_registry`, `test_partition_stale_leader_and_split_brain_prevention`, `test_all_nodes_partitioned_no_conflicting_commits_and_reconciliation`, `test_persistence_across_backend_restart`, `test_websocket_snapshot_and_live_updates`, `test_partition_health_status_accuracy_and_no_duplicate_spam`, `test_stale_lower_commit_leader_cannot_overwrite_newer_commits_on_heal`, `test_concurrent_writes_are_serialized_safely`, `test_repeated_leader_failures_preserve_committed_data`).
 
-### Frontend Type-Check & Build
-```powershell
+# Frontend TypeScript check & production build
 cd frontend
 npm run build
 ```
 
----
-
-## Screenshots
-
-No screenshots are committed yet because automated browser capture was not run in this environment; start the backend and frontend locally to view the live Overview, Cluster Topology, Registry, Replication, Failure Simulation, and Event History screens.
-
----
-
-## Deployment Instructions
-
-### Frontend (Vercel)
-1. Set **Root Directory** to `frontend` (uses [`frontend/vercel.json`](frontend/vercel.json) for SPA routing).
-2. Build Command: `npm run build` · Output Directory: `dist`.
-3. Configure `VITE_API_BASE_URL` and `VITE_WS_URL` pointing to your persistent backend host.
-
-### Backend (Docker / Persistent Host)
-> Do **not** deploy the SQLite + WebSocket backend to ephemeral serverless functions (such as Vercel Serverless), as local SQLite files do not persist across serverless invocations and long-lived WebSockets are unsupported.
-
-Deploy `backend/` with [`backend/Dockerfile`](backend/Dockerfile) on Render, Railway, Fly.io, or Docker with a persistent volume mounted at `/app/data` and `CORS_ORIGINS` set to your frontend origin.
+- **Backend `pytest -v`**: **21 passed, 0 failed** (`38.04s`).
+- **Frontend `npm run build`**: **`tsc -b && vite build` passed with 0 errors**.
 
 ---
 
 ## Known Limitations
 
-1. **Single-Process Simulator**: All three nodes execute inside one FastAPI process serialized by `threading.RLock` rather than three independent OS processes communicating over TCP sockets.
-2. **Simplified Raft Semantics**: Elections and partitions are triggered deterministically from topology/crash operations rather than randomized election timeout threads, so this should not be described as full production Raft (e.g., etcd/Consul).
-3. **Production Chunk Size**: The Vite build bundles Recharts into a single ~624 kB JS chunk (builds cleanly without errors, could be code-split further).
+1. **Docker Runtime Not Present on Build Host**: `docker-compose.yml` and Dockerfiles are authored and validated structurally, though `docker compose up` was not executed because Docker Engine is not installed on this Windows host; multi-process execution was verified via native OS `uvicorn` subprocesses in `test_multiprocess.py`.
+2. **Fixed 3-Node Membership**: Dynamic cluster membership changes (`AddServer`/`RemoveServer`) are outside current scope.
+3. **Static Role Keys**: Client auth uses environment-configured role keys rather than OIDC/JWT identity federation (see [SECURITY.md](./SECURITY.md)).

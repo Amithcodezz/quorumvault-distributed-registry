@@ -45,6 +45,11 @@ export const FailureSimulatorView: React.FC<FailureSimulatorViewProps> = ({
   const [blockedMap, setBlockedMap] = useState<Record<string, boolean>>({});
   const [confirmStopNode, setConfirmStopNode] = useState<NodeId | null>(null);
 
+  // Network latency & packet loss injection
+  const [faultTarget, setFaultTarget] = useState<NodeId | 'all'>('all');
+  const [delayMs, setDelayMs] = useState<string>('0');
+  const [packetLossPct, setPacketLossPct] = useState<string>('0');
+
   // Split-brain / Stale leader write probe
   const [probeOp, setProbeOp] = useState<'CREATE' | 'UPDATE'>('CREATE');
   const [probeNode, setProbeNode] = useState<NodeId>('node-a');
@@ -174,7 +179,7 @@ export const FailureSimulatorView: React.FC<FailureSimulatorViewProps> = ({
                     className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     <Power className="w-3.5 h-3.5" />
-                    Stop {node.label}
+                    {busyAction === `stop-${node.node_id}` ? 'Stopping...' : `Stop ${node.label}`}
                   </button>
                 ) : (
                   <button
@@ -182,8 +187,17 @@ export const FailureSimulatorView: React.FC<FailureSimulatorViewProps> = ({
                     disabled={busyAction !== null}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    Restart {node.label}
+                    {busyAction === `restart-${node.node_id}` ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        Restarting &amp; Syncing...
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        Restart {node.label}
+                      </>
+                    )}
                   </button>
                 )}
               </div>
@@ -392,6 +406,85 @@ export const FailureSimulatorView: React.FC<FailureSimulatorViewProps> = ({
                 <span>{probeResult.text}</span>
               </div>
             )}
+          </div>
+
+          <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl p-5">
+            <h3 className="text-sm font-semibold text-slate-100 mb-1">
+              Network Delay &amp; Packet Loss Injection
+            </h3>
+            <p className="text-[11px] text-slate-400 mb-3">
+              Inject real inter-node RPC latency or packet drops on running Raft nodes.
+            </p>
+            <div className="grid grid-cols-3 gap-2 text-xs mb-3">
+              <select
+                value={faultTarget}
+                onChange={(e) => setFaultTarget(e.target.value as NodeId | 'all')}
+                aria-label="Fault target node"
+                className="px-2.5 py-2 rounded-lg bg-[#080d19] border border-slate-800 text-slate-200"
+              >
+                <option value="all">All Nodes</option>
+                <option value="node-a">Node A</option>
+                <option value="node-b">Node B</option>
+                <option value="node-c">Node C</option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                max={5000}
+                value={delayMs}
+                onChange={(e) => setDelayMs(e.target.value)}
+                placeholder="Delay ms"
+                aria-label="RPC delay in milliseconds"
+                className="px-2.5 py-2 rounded-lg bg-[#080d19] border border-slate-800 font-mono text-slate-200"
+              />
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={5}
+                value={packetLossPct}
+                onChange={(e) => setPacketLossPct(e.target.value)}
+                placeholder="Loss %"
+                aria-label="Packet loss percentage"
+                className="px-2.5 py-2 rounded-lg bg-[#080d19] border border-slate-800 font-mono text-slate-200"
+              />
+            </div>
+            <div className="flex gap-2 text-xs">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await api.configureFaults({
+                      node_id: faultTarget === 'all' ? undefined : faultTarget,
+                      delay_ms: Number(delayMs) || 0,
+                      packet_loss_pct: Number(packetLossPct) || 0,
+                    });
+                    onActionFeedback(
+                      `Applied RPC delay=${Number(delayMs) || 0}ms, loss=${Number(packetLossPct) || 0}% on ${faultTarget}.`
+                    );
+                  } catch (err) {
+                    onActionFeedback(
+                      err instanceof ApiError ? err.message : 'Failed to apply network faults',
+                      true
+                    );
+                  }
+                }}
+                className="flex-1 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold cursor-pointer"
+              >
+                Apply RPC Faults
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setDelayMs('0');
+                  setPacketLossPct('0');
+                  await onHealPartitions();
+                }}
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-medium cursor-pointer"
+              >
+                Reset
+              </button>
+            </div>
           </div>
         </div>
       </div>

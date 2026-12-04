@@ -21,6 +21,8 @@ def make_client(tmp_path: Path):
             db_path=str(db_file),
             seed_demo_data=seed_demo_data,
             heartbeat_interval_seconds=60.0,
+            cluster_mode="embedded",
+            auth_enabled=False,
         )
         app = create_app(settings)
         return TestClient(app)

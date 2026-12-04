@@ -10,11 +10,13 @@ import {
   YAxis,
 } from 'recharts';
 import { CheckCircle2, Clock, GitCommitHorizontal, Layers, AlertTriangle } from 'lucide-react';
-import type { ReplicationStatusResponse } from '../types';
+import type { NodeState, ObservabilityMetrics, ReplicationStatusResponse } from '../types';
 import { formatUtcTime } from './StatusBadges';
 
 interface ReplicationViewProps {
   replication: ReplicationStatusResponse;
+  nodes?: NodeState[];
+  metrics?: ObservabilityMetrics | null;
 }
 
 const NODE_NAMES: Record<string, string> = {
@@ -23,7 +25,11 @@ const NODE_NAMES: Record<string, string> = {
   'node-c': 'Node C',
 };
 
-export const ReplicationView: React.FC<ReplicationViewProps> = ({ replication }) => {
+export const ReplicationView: React.FC<ReplicationViewProps> = ({
+  replication,
+  nodes = [],
+  metrics = null,
+}) => {
   const chartData = replication.nodes.map((n) => ({
     name: n.label,
     'Commit Index': n.commit_index,
@@ -166,6 +172,65 @@ export const ReplicationView: React.FC<ReplicationViewProps> = ({ replication })
           </div>
         </div>
       </div>
+
+      {/* Consensus & Observability Metrics Table */}
+      {nodes.length > 0 && (
+        <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Raft Consensus &amp; Node Observability Diagnostics
+            </h3>
+            {metrics && (
+              <div className="text-[11px] font-mono text-slate-400">
+                Gateway Requests: {metrics.gateway.total_requests} · Errors:{' '}
+                {metrics.gateway.failed_requests} · Avg Latency:{' '}
+                {metrics.gateway.avg_latency_ms}ms
+              </div>
+            )}
+          </div>
+          <div className="overflow-x-auto border border-slate-800/80 rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#080d19] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                  <th className="py-2.5 px-4">Node</th>
+                  <th className="py-2.5 px-4">Role / Term</th>
+                  <th className="py-2.5 px-4">Voted For</th>
+                  <th className="py-2.5 px-4">Commit / Applied</th>
+                  <th className="py-2.5 px-4">Snapshot</th>
+                  <th className="py-2.5 px-4">Elections</th>
+                  <th className="py-2.5 px-4">RPC Failed / Total</th>
+                  <th className="py-2.5 px-4">Avg RPC Latency</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70 font-mono">
+                {nodes.map((n) => (
+                  <tr key={n.node_id} className="hover:bg-slate-800/25">
+                    <td className="py-2.5 px-4 font-sans font-semibold text-slate-100">{n.label}</td>
+                    <td className="py-2.5 px-4 text-slate-300">
+                      {n.status === 'offline' ? 'offline' : n.role} · T{n.term}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-400">{n.voted_for ?? '—'}</td>
+                    <td className="py-2.5 px-4 text-slate-200">
+                      #{n.commit_index} / #{n.last_applied}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-300">
+                      #{n.snapshot_index} (T{n.snapshot_term})
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-300">{n.election_count}</td>
+                    <td className="py-2.5 px-4 text-slate-300">
+                      <span className={n.failed_rpcs > 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                        {n.failed_rpcs}
+                      </span>{' '}
+                      / {n.total_rpcs}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-300">{n.avg_rpc_latency_ms}ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Replication Log Table */}
       <div className="bg-[#0d1322] border border-slate-800/90 rounded-xl p-5">
